@@ -53,6 +53,9 @@ status: drafting
 | --- | --- | --- | --- | --- | --- |
 ```
 
+Only `task` and `status` are required in the frontmatter; `agent` and
+`created_at` are optional.
+
 - `will_implement` — scope you are **allowed** to write code for. Each later
   diff hunk must cite one entry by `id` (e.g. `w1`).
 - `will_not_implement` — scope you considered and **refuse** to do, each with a

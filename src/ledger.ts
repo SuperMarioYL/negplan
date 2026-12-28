@@ -108,15 +108,25 @@ export function templatePath(): string {
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
+/** Strip one leading UTF-8 BOM (a hand-edited ledger may be saved with one). */
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 const SECTIONS = ["will_implement", "will_not_implement", "gates"] as const;
 type SectionKey = (typeof SECTIONS)[number];
 
+/**
+ * Map a `##` heading to the managed section it names, or null. Only exact
+ * managed headings count: hand-written prose headings such as
+ * `## What we will implement` are not the managed table section.
+ */
 function sectionFor(heading: string): SectionKey | null {
   const h = heading.toLowerCase().replace(/\s+/g, " ").trim();
-  if (h.includes("will not implement") || h.includes("will_not_implement")) {
+  if (h === "will not implement" || h === "will_not_implement") {
     return "will_not_implement";
   }
-  if (h.includes("will implement") || h.includes("will_implement")) {
+  if (h === "will implement" || h === "will_implement") {
     return "will_implement";
   }
   if (h === "gates") return "gates";
@@ -136,17 +146,81 @@ function isTableRow(line: string): boolean {
   return line.trim() !== "" && line.includes("|");
 }
 
+/** Escape one markdown table cell; the inverse of unescapeCell. */
+function escapeCell(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n");
+}
+
+/** Unescape one markdown table cell: `\\`, `\|`, `\r`, `\n`. */
+function unescapeCell(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\" && i + 1 < raw.length) {
+      const next = raw[i + 1];
+      if (next === "\\") { out += "\\"; i++; continue; }
+      if (next === "|") { out += "|"; i++; continue; }
+      if (next === "r") { out += "\r"; i++; continue; }
+      if (next === "n") { out += "\n"; i++; continue; }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Split a table row on unescaped `|` only (an odd-backslash run escapes it). */
+function splitRow(line: string): string[] {
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "\\" && i + 1 < line.length) {
+      cur += ch + line[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur);
+  return cells;
+}
+
+/**
+ * If a markdown table block starts at lines[start] (header row then separator),
+ * return the index just past the block; otherwise null. The parser and the
+ * merge writer both use this rule so they always agree on which blocks are
+ * managed tables.
+ */
+function tableBlockEnd(lines: string[], start: number): number | null {
+  if (!(start + 1 < lines.length && isTableRow(lines[start]) && isSeparator(lines[start + 1]))) {
+    return null;
+  }
+  let i = start + 2;
+  while (i < lines.length && isTableRow(lines[i]) && !isSeparator(lines[i])) i++;
+  return i;
+}
+
 /**
  * Split a table row into cells. Markdown's escaped pipe (\|) is honored: the
  * row splits only on unescaped | and each \| unescapes to a literal |, so
  * pipe-bearing cell content survives parsing (and round-trips through
- * serializeLedger, which escapes | on write).
+ * serializeLedger, which escapes it on write). Backslash, CR and LF use the
+ * same reversible codec so a cell can never emit a physical line break.
  */
 function parseRow(line: string): string[] {
-  const raw = line.split(/(?<!\\)\|/);
+  const raw = splitRow(line);
   if (raw.length && raw[0].trim() === "") raw.shift();
   if (raw.length && raw[raw.length - 1].trim() === "") raw.pop();
-  return raw.map((c) => c.trim().replace(/\\\|/g, "|"));
+  return raw.map((c) => unescapeCell(c.trim()));
 }
 
 function parseBool(s: string | undefined): boolean {
@@ -206,7 +280,7 @@ function mapRows(section: SectionKey, rows: string[][]): unknown[] {
  * Throws LedgerError if the frontmatter is missing or not valid YAML.
  */
 export function parseLedger(content: string): Ledger {
-  const fm = FRONTMATTER_RE.exec(content);
+  const fm = FRONTMATTER_RE.exec(stripBom(content));
   if (!fm) {
     throw new LedgerError(
       "missing YAML frontmatter — a .negplan.md file must start with a --- block",
@@ -226,7 +300,7 @@ export function parseLedger(content: string): Ledger {
 
   const body = fm[2];
   const lines = body.split(/\r?\n/);
-  const sections: Record<SectionKey, unknown[]> = {
+  const rawRows: Record<SectionKey, string[][]> = {
     will_implement: [],
     will_not_implement: [],
     gates: [],
@@ -242,28 +316,39 @@ export function parseLedger(content: string): Ledger {
       i++;
       continue;
     }
-    if (current && isTableRow(line) && i + 1 < lines.length && isSeparator(lines[i + 1])) {
-      i += 2; // consume header + separator
-      const rows: string[][] = [];
-      while (i < lines.length && isTableRow(lines[i]) && !isSeparator(lines[i])) {
-        rows.push(parseRow(lines[i]));
-        i++;
+    if (current) {
+      // every table block in a managed section contributes rows, in document
+      // order — repeated headings or split tables never silently drop rows
+      const end = tableBlockEnd(lines, i);
+      if (end !== null) {
+        for (const rowLine of lines.slice(i + 2, end)) {
+          rawRows[current].push(parseRow(rowLine));
+        }
+        i = end;
+        continue;
       }
-      sections[current] = mapRows(current, rows);
-      continue;
     }
     i++;
   }
 
+  // agent and created_at are optional: an omitted or null field must leave no
+  // own property, or validateValue rejects the documented minimal ledger.
+  const { agent: rawAgent, created_at: rawCreatedAt, ...frontmatter } = parsed;
+  const agent = coerceString(rawAgent);
+  const createdAt = coerceString(rawCreatedAt);
+
   const ledger: Ledger = {
-    ...parsed,
-    task: coerceString(parsed.task) ?? "",
-    status: (coerceString(parsed.status) ?? "drafting") as LedgerStatus,
-    agent: parsed.agent === undefined ? undefined : coerceString(parsed.agent),
-    created_at: parsed.created_at === undefined ? undefined : coerceString(parsed.created_at),
-    will_implement: sections.will_implement as WillImplementEntry[],
-    will_not_implement: sections.will_not_implement as WillNotImplementEntry[],
-    gates: sections.gates as GateEntry[],
+    ...frontmatter,
+    task: coerceString(frontmatter.task) ?? "",
+    status: (coerceString(frontmatter.status) ?? "drafting") as LedgerStatus,
+    ...(agent !== undefined ? { agent } : {}),
+    ...(createdAt !== undefined ? { created_at: createdAt } : {}),
+    will_implement: mapRows("will_implement", rawRows.will_implement) as WillImplementEntry[],
+    will_not_implement: mapRows(
+      "will_not_implement",
+      rawRows.will_not_implement,
+    ) as WillNotImplementEntry[],
+    gates: mapRows("gates", rawRows.gates) as GateEntry[],
   };
   return ledger;
 }
@@ -294,13 +379,13 @@ function frontmatterLines(ledger: Ledger): string[] {
   return fm;
 }
 
-/** Render one markdown table (header, separator, rows), escaping `|`. */
+/** Render one markdown table (header, separator, rows), escaping cell content. */
 function tableLines(header: string[], rows: string[][]): string[] {
   const sep = header.map(() => "---").join(" | ");
   const lines = [`| ${header.join(" | ")} |`, `| ${sep} |`];
   for (const r of rows) {
-    // escape | so a pipe inside a cell cannot split the row on re-parse
-    const cells = header.map((_, idx) => (r[idx] ?? "").replaceAll("|", "\\|"));
+    // escape so a pipe or line break inside a cell cannot split the row
+    const cells = header.map((_, idx) => escapeCell(r[idx] ?? ""));
     lines.push(`| ${cells.join(" | ")} |`);
   }
   return lines;
@@ -377,7 +462,7 @@ export function serializeLedger(ledger: Ledger): string {
  * the lists), so a verdict write must not discard what was typed there.
  */
 export function mergeLedgerDocument(original: string, ledger: Ledger): string {
-  const fm = FRONTMATTER_RE.exec(original);
+  const fm = FRONTMATTER_RE.exec(stripBom(original));
   if (!fm) return serializeLedger(ledger);
 
   const lines = fm[2].split(/\r?\n/);
@@ -394,24 +479,25 @@ export function mergeLedgerDocument(original: string, ledger: Ledger): string {
     }
     out.push(lines[i]);
     i++;
-    if (emitted.has(section)) continue; // a repeated heading: leave its body alone
-    emitted.add(section);
-    let replaced = false;
     while (i < lines.length && !/^##\s+/.test(lines[i])) {
-      const tableStart =
-        !replaced && isTableRow(lines[i]) && i + 1 < lines.length && isSeparator(lines[i + 1]);
-      if (tableStart) {
-        i += 2;
-        while (i < lines.length && isTableRow(lines[i]) && !isSeparator(lines[i])) i++;
-        out.push(...tableLines(TABLE_HEADERS[section], sectionRows(ledger, section)));
-        replaced = true;
+      const end = tableBlockEnd(lines, i);
+      if (end !== null) {
+        i = end;
+        // replace the section's first table block with the authoritative rows
+        // and drop any other table blocks (repeated heading or split tables),
+        // keeping surrounding prose intact
+        if (!emitted.has(section)) {
+          out.push(...tableLines(TABLE_HEADERS[section], sectionRows(ledger, section)));
+          emitted.add(section);
+        }
         continue;
       }
       out.push(lines[i]);
       i++;
     }
-    if (!replaced) {
+    if (!emitted.has(section)) {
       out.push("", ...tableLines(TABLE_HEADERS[section], sectionRows(ledger, section)));
+      emitted.add(section);
     }
   }
 

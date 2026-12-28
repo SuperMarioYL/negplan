@@ -332,3 +332,292 @@ test("mergeLedgerDocument appends a managed section the document is missing", ()
   assert.deepEqual(reparsed.gates, []);
   assert.ok(validateLedger(reparsed).valid);
 });
+
+const tables = (gatesRows: string[] = []) => [
+  "## will_implement",
+  "",
+  "| id | summary | rationale |",
+  "| --- | --- | --- |",
+  "| w1 | Add route | Core requirement |",
+  "",
+  "## will_not_implement",
+  "",
+  "| id | summary | rationale | overridden |",
+  "| --- | --- | --- | --- |",
+  "| n1 | SSO | Out of scope | false |",
+  "",
+  "## gates",
+  "",
+  "| change_id | file | hunk | entry_id | verdict | human_override |",
+  "| --- | --- | --- | --- | --- | --- |",
+  ...gatesRows,
+  "",
+];
+
+test("parseLedger accepts frontmatter with only task and status", () => {
+  const text = ['---', 'task: "Minimal task"', "status: drafting", "---", "", ...tables()].join("\n");
+  const ledger = parseLedger(text);
+  assert.equal(ledger.task, "Minimal task");
+  assert.equal("agent" in ledger, false);
+  assert.equal("created_at" in ledger, false);
+  const { valid, errors } = validateLedger(ledger);
+  assert.ok(valid, errors.join("; "));
+});
+
+test("parseLedger treats omitted or null optional frontmatter fields as absent", () => {
+  const frontmatters = [
+    ['task: "t"', "status: drafting", "agent: claude-code"],
+    ['task: "t"', "status: drafting", 'created_at: "2026-08-28T10:00:00Z"'],
+    ['task: "t"', "status: drafting", "agent: null", "created_at: null"],
+  ];
+  for (const fm of frontmatters) {
+    const text = ["---", ...fm, "---", "", ...tables()].join("\n");
+    const ledger = parseLedger(text);
+    const { valid, errors } = validateLedger(ledger);
+    assert.ok(valid, `${fm.join("; ")} -> ${errors.join("; ")}`);
+    if (!fm.some((l) => l.startsWith("agent: claude-code"))) {
+      assert.equal("agent" in ledger, false, fm.join("; "));
+    }
+    if (!fm.some((l) => l.startsWith("created_at: \""))) {
+      assert.equal("created_at" in ledger, false, fm.join("; "));
+    }
+  }
+});
+
+test("CLI validate/render accept a minimal ledger with only task and status", () => {
+  const dir = mkdtempSync(join(tmpdir(), "negplan-minimal-"));
+  const path = join(dir, ".negplan.md");
+  writeFileSync(path, ["---", 'task: "Minimal task"', "status: drafting", "---", "", ...tables()].join("\n"));
+  const validate = spawnSync(process.execPath, [CLI, "validate", "--file", path], { encoding: "utf8" });
+  assert.equal(validate.status, 0, validate.stderr);
+  assert.match(validate.stdout, /is valid/);
+  const render = spawnSync(process.execPath, [CLI, "render", path], { encoding: "utf8" });
+  assert.equal(render.status, 0, render.stderr);
+  assert.match(render.stdout, /Minimal task/);
+});
+
+test("a prose heading containing 'will implement' is not the managed section", () => {
+  for (const proseHeading of ["What we will implement", "Implementation notes"]) {
+    const original = [
+      "---",
+      'task: "Add CSV export"',
+      'agent: "claude-code"',
+      'created_at: "2026-01-01T00:00:00.000Z"',
+      "status: negotiating",
+      "---",
+      "",
+      `## ${proseHeading}`,
+      "",
+      "These notes explain the implementation approach for humans reading this ledger.",
+      "",
+      "## will_implement",
+      "",
+      "| id | summary | rationale |",
+      "| --- | --- | --- |",
+      "| w1 | Export CSV | Requested feature |",
+      "",
+      "## will_not_implement",
+      "",
+      "| id | summary | rationale | overridden |",
+      "| --- | --- | --- | --- |",
+      "| n1 | Add PDF export | Out of scope for v1 | false |",
+      "",
+      "## gates",
+      "",
+      "| change_id | file | hunk | entry_id | verdict | human_override |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "",
+    ].join("\n");
+    const ledger = parseLedger(original);
+    assert.deepEqual(ledger.will_implement.map((e) => e.id), ["w1"]);
+    ledger.will_implement = [
+      ...ledger.will_implement,
+      { id: "w2", summary: "Add PDF export", rationale: "human override of n1: Out of scope for v1" },
+    ];
+    ledger.will_not_implement = ledger.will_not_implement.map((e) =>
+      e.id === "n1" ? { ...e, overridden: true } : e,
+    );
+
+    const merged = mergeLedgerDocument(original, ledger);
+    assert.ok(
+      merged.includes(`## ${proseHeading}\n\nThese notes explain the implementation approach for humans reading this ledger.\n`),
+    );
+    assert.equal(
+      merged.split("\n").filter((l) => l.trim() === "| id | summary | rationale |").length,
+      1,
+    );
+    const reparsed = parseLedger(merged);
+    assert.deepEqual(reparsed.will_implement.map((e) => e.id), ["w1", "w2"]);
+    assert.equal(reparsed.will_not_implement[0].overridden, true);
+    assert.ok(validateLedger(reparsed).valid);
+  }
+});
+
+test("duplicate managed headings or table blocks keep all gates rows through merge and re-parse", () => {
+  const header = "| change_id | file | hunk | entry_id | verdict | human_override |";
+  const sep = "| --- | --- | --- | --- | --- | --- |";
+  const g1 = "| g1 | src/export.ts | @@ -1,1 +1,2 @@ satisfies w1 | w1 | allowed | null |";
+  const g2 = "| g2 | src/style.css | @@ -1,1 +1,2 @@ | null | creep | null |";
+  const fixtures = [
+    [
+      "---",
+      'task: "Add CSV export"',
+      "agent: claude-code",
+      'created_at: "2026-08-28T10:00:00Z"',
+      "status: gating",
+      "---",
+      "",
+      "## will_implement",
+      "",
+      "| id | summary | rationale |",
+      "| --- | --- | --- |",
+      "| w1 | Add CSV export route | Core requirement of this task |",
+      "",
+      "## will_not_implement",
+      "",
+      "| id | summary | rationale | overridden |",
+      "| --- | --- | --- | --- |",
+      "| n1 | XLSX export | Out of scope for v0.4 | false |",
+      "",
+      "## gates",
+      "",
+      header,
+      sep,
+      g1,
+      "",
+      "## gates",
+      "",
+      header,
+      sep,
+      g2,
+      "",
+    ].join("\n"),
+    [
+      "---",
+      'task: "Add CSV export"',
+      "agent: claude-code",
+      'created_at: "2026-08-28T10:00:00Z"',
+      "status: gating",
+      "---",
+      "",
+      "## will_implement",
+      "",
+      "| id | summary | rationale |",
+      "| --- | --- | --- |",
+      "| w1 | Add CSV export route | Core requirement of this task |",
+      "",
+      "## will_not_implement",
+      "",
+      "| id | summary | rationale | overridden |",
+      "| --- | --- | --- | --- |",
+      "| n1 | XLSX export | Out of scope for v0.4 | false |",
+      "",
+      "## gates",
+      "",
+      header,
+      sep,
+      g1,
+      "",
+      "Additional hand-written note between the two blocks.",
+      "",
+      header,
+      sep,
+      g2,
+      "",
+    ].join("\n"),
+  ];
+
+  for (const original of fixtures) {
+    const ledger = parseLedger(original);
+    assert.deepEqual(ledger.gates.map((g) => g.change_id), ["g1", "g2"]);
+
+    // simulate an override of g2
+    const overridden = {
+      ...ledger,
+      gates: ledger.gates.map((g) =>
+        g.change_id === "g2" ? { ...g, verdict: "overridden" as const, human_override: true } : g,
+      ),
+    };
+    const merged = mergeLedgerDocument(original, overridden);
+    const reparsed = parseLedger(merged);
+    assert.deepEqual(reparsed.gates.map((g) => g.change_id), ["g1", "g2"]);
+    assert.equal(reparsed.gates[0].verdict, "allowed");
+    assert.equal(reparsed.gates[1].verdict, "overridden");
+    assert.equal(reparsed.gates[1].human_override, true);
+    assert.ok(validateLedger(reparsed).valid);
+    if (original.includes("Additional hand-written note")) {
+      assert.ok(merged.includes("Additional hand-written note between the two blocks."));
+    }
+
+    // simulate a gate appending g3
+    const appended = {
+      ...ledger,
+      gates: [
+        ...ledger.gates,
+        {
+          change_id: "g3",
+          file: "src/other.ts",
+          hunk: "@@ -1,1 +1,2 @@",
+          entry_id: null,
+          verdict: "creep" as const,
+          human_override: null,
+        },
+      ],
+    };
+    const reparsedGate = parseLedger(mergeLedgerDocument(original, appended));
+    assert.deepEqual(reparsedGate.gates.map((g) => g.change_id), ["g1", "g2", "g3"]);
+    assert.ok(validateLedger(reparsedGate).valid);
+  }
+});
+
+test("parseLedger ignores one leading UTF-8 BOM and keeps interior U+FEFF as content", () => {
+  const plain = parseLedger(exampleText);
+  const withBom = parseLedger("\uFEFF" + exampleText);
+  assert.deepEqual(withBom, plain);
+  const { valid, errors } = validateLedger(withBom);
+  assert.ok(valid, errors.join("; "));
+
+  const interior = parseLedger(['---', 'task: "a\uFEFFb"', "status: drafting", "---", ""].join("\n"));
+  assert.equal(interior.task, "a\uFEFFb");
+});
+
+test("mergeLedgerDocument accepts a BOM-prefixed ledger", () => {
+  const original = "\uFEFF" + exampleText;
+  const ledger = parseLedger(original);
+  ledger.gates = [
+    { change_id: "g1", file: "src/a.ts", hunk: "@@ -1,1 +1,2 @@ satisfies w1", entry_id: "w1", verdict: "allowed", human_override: null },
+  ];
+  const reparsed = parseLedger(mergeLedgerDocument(original, ledger));
+  assert.deepEqual(reparsed.gates, ledger.gates);
+  assert.ok(validateLedger(reparsed).valid);
+});
+
+test("table cells with pipes, backslashes and newlines round-trip without splitting rows", () => {
+  const file = "src/line\nbreak.txt";
+  const ledger = parseLedger(exampleText);
+  ledger.gates = [
+    {
+      change_id: "g1",
+      file,
+      hunk: "@@ -0,0 +1 @@ satisfies w1",
+      entry_id: "w1",
+      verdict: "allowed",
+      human_override: null,
+    },
+  ];
+  const merged = mergeLedgerDocument(exampleText, ledger);
+  assert.equal(merged.split("\n").filter((l) => l.startsWith("| g1 ")).length, 1);
+  const reparsed = parseLedger(merged);
+  assert.equal(reparsed.gates.length, 1);
+  assert.equal(reparsed.gates[0].file, file);
+  assert.deepEqual(reparsed.gates, ledger.gates);
+  assert.ok(validateLedger(reparsed).valid);
+  assert.deepEqual(parseLedger(serializeLedger(ledger)), ledger);
+
+  const tricky = parseLedger(exampleText);
+  tricky.will_implement = [
+    { id: "w1", summary: "path C:\\tmp | note", rationale: "line1\r\nline2 tab\t \\| end" },
+  ];
+  const trickyOut = serializeLedger(tricky);
+  assert.deepEqual(parseLedger(trickyOut), tricky);
+});
