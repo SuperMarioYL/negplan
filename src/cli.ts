@@ -4,8 +4,8 @@
 // The agent shells out to this CLI; the ledger is a file on disk. No daemon,
 // no second process beyond the agent itself.
 
-import { readFileSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, existsSync, writeFileSync, renameSync, unlinkSync, accessSync, constants } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import readline from "node:readline/promises";
 import { stdin } from "node:process";
 import { Command } from "commander";
@@ -132,7 +132,12 @@ interface LoadedLedger {
 /** Parse + validate a ledger file, or fail with a usage-level error. */
 function loadLedger(path: string, errorCode: number): LoadedLedger {
   if (!existsSync(path)) fail(`${path} not found — run "negplan init" first.`, errorCode);
-  const text = readFileSync(path, "utf8");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    fail(`could not read ${path}: ${e instanceof Error ? e.message : String(e)}`, errorCode);
+  }
   let ledger: Ledger;
   try {
     ledger = parseLedger(text);
@@ -147,7 +152,9 @@ function loadLedger(path: string, errorCode: number): LoadedLedger {
 
 /**
  * Persist a ledger back into the document it was read from: only the managed
- * tables and frontmatter change, so prose the human added survives. A ledger
+ * tables and frontmatter change, so prose the human added survives. The merged
+ * document is written to a sibling temp file and renamed over the ledger, so a
+ * failed or interrupted write leaves the previous valid ledger intact. A ledger
  * that cannot be written is a usage/ledger error (exit 2) — never the exit-1
  * "hunks held as creep" code, which promises a verdict that was not recorded.
  */
@@ -159,8 +166,22 @@ function saveLedger(path: string, text: string, ledger: Ledger): void {
     fail(`could not serialize ${path}: ${e instanceof Error ? e.message : String(e)}`, 2);
   }
   try {
-    writeFileSync(path, merged, "utf8");
+    // rename(2) replaces even a read-only file, so refuse an unwritable ledger
+    // explicitly instead of silently breaking a chmod 444 protection.
+    accessSync(path, constants.W_OK);
+  } catch {
+    fail(`could not write ${path}: the ledger is not writable`, 2);
+  }
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+  try {
+    writeFileSync(tmp, merged, "utf8");
+    renameSync(tmp, path);
   } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // temp file was never created or is already gone
+    }
     fail(`could not write ${path}: ${e instanceof Error ? e.message : String(e)}`, 2);
   }
 }
@@ -175,9 +196,20 @@ async function runGate(file: string): Promise<void> {
   if (stdin.isTTY) {
     fail("no diff on stdin — pipe a unified diff, e.g. `git diff | negplan gate .negplan.md`", 2);
   }
-  const diff = await readStdin();
+  let diff: string;
+  try {
+    diff = await readStdin();
+  } catch (e) {
+    fail(`could not read diff from stdin: ${e instanceof Error ? e.message : String(e)}`, 2);
+  }
   const { ledger, text } = loadLedger(path, 2);
-  const entries = gateDiff(ledger, diff);
+  let entries: ReturnType<typeof gateDiff>;
+  try {
+    entries = gateDiff(ledger, diff);
+  } catch (e) {
+    // a malformed or unsupported diff is a usage/parse error, not a creep verdict
+    fail(e instanceof Error ? e.message : String(e), 2);
+  }
   if (entries.length === 0) {
     process.stdout.write("negplan: no hunks found in the diff — nothing to gate.\n");
     return;

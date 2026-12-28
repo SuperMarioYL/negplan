@@ -98,6 +98,46 @@ test("CLI render: --override writes the ledger back", () => {
   assert.ok(r.stdout.includes("will_implement: 3   will_not_implement: 3 (1 overridden)"));
 });
 
+test("CLI render: --override keeps the moved veto when a prose heading contains 'will implement'", () => {
+  // regression: a hand-added prose heading must not be mistaken for the managed
+  // will_implement section, or the new entry lands under the prose heading and
+  // disappears on re-read
+  const dir = mkdtempSync(join(tmpdir(), "negplan-render-"));
+  const ledgerPath = join(dir, ".negplan.md");
+  const withProse = exampleText.replace(
+    "## will_implement\n",
+    "## What we will implement\n\nThe list below is the only scope the agent may touch.\n\n## will_implement\n",
+  );
+  writeFileSync(ledgerPath, withProse, "utf8");
+  const r = runCli(["render", ledgerPath, "--override", "n1"]);
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  assert.ok(r.stdout.includes("will_implement: 3"));
+  const raw = readFileSync(ledgerPath, "utf8");
+  const updated = parseLedger(raw);
+  assert.equal(updated.will_not_implement.find((e) => e.id === "n1")?.overridden, true);
+  const moved = updated.will_implement.find((e) => e.id === "w3");
+  assert.match(moved?.rationale ?? "", /human override of n1: Out of scope for v0\.1/);
+  assert.ok(updated.will_implement.some((e) => e.id === "w1") && updated.will_implement.some((e) => e.id === "w2"));
+  assert.ok(validateLedger(updated).valid);
+  // the prose heading stays prose and there is exactly one will_implement table
+  assert.ok(raw.includes("## What we will implement"));
+  assert.ok(raw.includes("The list below is the only scope the agent may touch."));
+  assert.equal(raw.split("## will_implement").length - 1, 1);
+  assert.equal(raw.split("\n").filter((line) => line === "| id | summary | rationale |").length, 1);
+  // a control with a non-matching prose heading behaves the same way
+  const controlPath = join(dir, "control.md");
+  const controlText = exampleText.replace(
+    "## will_implement\n",
+    "## Implementation notes\n\nKeep the session cookie HttpOnly.\n\n## will_implement\n",
+  );
+  writeFileSync(controlPath, controlText, "utf8");
+  const c = runCli(["render", controlPath, "--override", "n1"]);
+  assert.equal(c.status, 0, `stderr: ${c.stderr}`);
+  const control = readFileSync(controlPath, "utf8");
+  assert.ok(control.includes("Keep the session cookie HttpOnly."));
+  assert.equal(parseLedger(control).will_implement.length, 3);
+});
+
 test("CLI render: an unknown override id exits non-zero on stderr", () => {
   const r = runCli(["render", EXAMPLE, "--override", "n9"]);
   assert.notEqual(r.status, 0);

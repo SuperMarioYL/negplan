@@ -2,12 +2,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, chmodSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, chmodSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { parseLedger, validateLedger, packageRoot } from "../src/ledger.js";
-import { gateDiff, parseDiff, citedEntryId, creepReason } from "../src/gate.js";
+import { gateDiff, parseDiff, citedEntryId, creepReason, DiffParseError } from "../src/gate.js";
 
 const EXAMPLE = join(packageRoot(), "examples", "example-ledger.md");
 const exampleText = readFileSync(EXAMPLE, "utf8");
@@ -121,6 +122,30 @@ test("parseDiff: reads git's real path forms (space paths and C-quoted paths)", 
   );
 });
 
+test("parseDiff: empty or whitespace-only input yields no hunks", () => {
+  assert.deepEqual(parseDiff(""), []);
+  assert.deepEqual(parseDiff("\n\n"), []);
+});
+
+test("parseDiff: non-empty input with no recognizable diff throws instead of yielding zero hunks", () => {
+  // fail closed: a git error, a --stat summary, a binary-only diff or a
+  // combined `@@@` merge diff must not pass as a clean gate
+  const malformed = [
+    "fatal: bad revision 'HEAD~9'\n",
+    " src/a.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
+    "diff --git a/img.png b/img.png\nindex 1111111..2222222 100644\nBinary files a/img.png and b/img.png differ\n",
+    "diff --cc a.ts\nindex 111,222..333\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,2 -1,2 +1,2 @@@\n++x\n",
+  ];
+  for (const input of malformed) {
+    assert.throws(() => parseDiff(input), DiffParseError, input);
+  }
+});
+
+test("gateDiff: malformed non-empty input throws rather than returning no verdicts", () => {
+  const ledger = parseLedger(exampleText);
+  assert.throws(() => gateDiff(ledger, "fatal: bad revision 'HEAD~9'\n"), DiffParseError);
+});
+
 test("gateDiff: change ids continue past the ledger's existing gates", () => {
   const ledger = parseLedger(exampleText);
   ledger.gates = [
@@ -167,6 +192,72 @@ test("CLI gate: an empty diff exits 0 with nothing to gate", () => {
   const r = runCli(["gate", EXAMPLE], "");
   assert.equal(r.status, 0, `stderr: ${r.stderr}`);
   assert.ok(r.stdout.includes("no hunks found"));
+});
+
+test("CLI gate: malformed non-empty stdin exits 2 with a parse error and leaves the ledger unchanged", () => {
+  const dir = mkdtempSync(join(tmpdir(), "negplan-gate-"));
+  const ledgerPath = join(dir, ".negplan.md");
+  writeFileSync(ledgerPath, exampleText, "utf8");
+  const inputs = [
+    "fatal: bad revision 'HEAD~9'\n",
+    " src/a.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
+    "diff --git a/img.png b/img.png\nindex 1111111..2222222 100644\nBinary files a/img.png and b/img.png differ\n",
+    "diff --cc a.ts\nindex 111,222..333\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,2 -1,2 +1,2 @@@\n++x\n",
+  ];
+  for (const input of inputs) {
+    const r = runCli(["gate", ledgerPath], input);
+    assert.equal(r.status, 2, `input: ${input}\nstderr: ${r.stderr}`);
+    assert.ok(r.stderr.includes("not a unified diff"), `stderr: ${r.stderr}`);
+    assert.ok(!r.stdout.includes("no hunks found"));
+    assert.equal(readFileSync(ledgerPath, "utf8"), exampleText);
+  }
+});
+
+test("CLI gate: an unreadable ledger (directory or chmod 000) exits 2, not the creep code 1", () => {
+  const dir = mkdtempSync(join(tmpdir(), "negplan-gate-"));
+  const asDir = runCli(["gate", dir], DIFF);
+  assert.equal(asDir.status, 2, `stderr: ${asDir.stderr}`);
+  assert.ok(asDir.stderr.includes("could not read"));
+  assert.equal(asDir.stdout, "");
+
+  if (process.getuid?.() !== 0) {
+    const ledgerPath = join(dir, ".negplan.md");
+    writeFileSync(ledgerPath, exampleText, "utf8");
+    chmodSync(ledgerPath, 0o000);
+    try {
+      const r = runCli(["gate", ledgerPath], DIFF);
+      assert.equal(r.status, 2, `stderr: ${r.stderr}`);
+      assert.ok(r.stderr.includes("could not read"));
+      assert.equal(r.stdout, "");
+    } finally {
+      chmodSync(ledgerPath, 0o644);
+    }
+    assert.equal(readFileSync(ledgerPath, "utf8"), exampleText);
+  }
+});
+
+test("CLI gate: a git-quoted path containing a newline round-trips as one intact gates row", () => {
+  const dir = mkdtempSync(join(tmpdir(), "negplan-gate-"));
+  const ledgerPath = join(dir, ".negplan.md");
+  writeFileSync(ledgerPath, exampleText, "utf8");
+  const diff = [
+    'diff --git "a/src/line\\nbreak.txt" "b/src/line\\nbreak.txt"',
+    '--- "a/src/line\\nbreak.txt"',
+    '+++ "b/src/line\\nbreak.txt"',
+    "@@ -1,1 +1,2 @@ satisfies w1",
+    "+x",
+  ].join("\n");
+  const r = runCli(["gate", ledgerPath], diff);
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  const raw = readFileSync(ledgerPath, "utf8");
+  const updated = parseLedger(raw);
+  assert.equal(updated.gates.length, 1);
+  assert.equal(updated.gates[0].file, "src/line\nbreak.txt");
+  assert.ok(validateLedger(updated).valid);
+  // one physical table row, with the newline escaped rather than splitting the row
+  const rows = raw.split("\n").filter((line) => line.startsWith("| g1 "));
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].includes("src/line\\nbreak.txt"));
 });
 
 test("CLI gate: an invalid ledger exits 2 with the ledger error on stderr", () => {
@@ -272,4 +363,59 @@ test("CLI gate: an unwritable ledger exits 2, not the creep code 1", () => {
     chmodSync(ledgerPath, 0o644);
   }
   assert.equal(readFileSync(ledgerPath, "utf8"), exampleText);
+});
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+test("CLI gate: a failed write leaves the previous ledger byte-identical and exits 2", { skip: process.getuid?.() === 0 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "negplan-gate-"));
+  const ledgerPath = join(dir, ".negplan.md");
+  writeFileSync(ledgerPath, exampleText, "utf8");
+  const before = sha256(exampleText);
+  chmodSync(dir, 0o555);
+  try {
+    const r = runCli(["gate", ledgerPath], "+++ b/src/x.ts\n@@ -1,1 +1,2 @@ satisfies w1\n+x");
+    assert.equal(r.status, 2, `stderr: ${r.stderr}`);
+    assert.ok(r.stderr.includes("could not write"));
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  const after = readFileSync(ledgerPath, "utf8");
+  assert.equal(sha256(after), before);
+  assert.deepEqual(readdirSync(dir), [".negplan.md"]);
+  const v = runCli(["validate", "--file", ledgerPath], "");
+  assert.equal(v.status, 0, `stderr: ${v.stderr}`);
+});
+
+test("CLI gate: a write interrupted by a file-size limit leaves the ledger intact and exits 2", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  // a write that fails partway (EFBIG) must not truncate the previous ledger
+  const dir = mkdtempSync(join(tmpdir(), "negplan-gate-"));
+  const ledgerPath = join(dir, ".negplan.md");
+  const padded = exampleText.replace(
+    "## will_implement\n",
+    `## Context\n\n${"This ledger carries enough prose to exceed one file-size block. ".repeat(10)}\n\n## will_implement\n`,
+  );
+  writeFileSync(ledgerPath, padded, "utf8");
+  const before = sha256(padded);
+  const r = spawnSync("sh", ["-c", 'ulimit -f 1; exec "$NODE" "$CLI" gate "$LEDGER"'], {
+    input: "+++ b/src/x.ts\n@@ -1,1 +1,2 @@ satisfies w1\n+x",
+    encoding: "utf8",
+    env: { ...process.env, NODE: process.execPath, CLI, LEDGER: ledgerPath },
+  });
+  assert.equal(r.status, 2, `stderr: ${r.stderr}`);
+  assert.ok(r.stderr.includes("could not write"), `stderr: ${r.stderr}`);
+  assert.equal(sha256(readFileSync(ledgerPath, "utf8")), before);
+  assert.deepEqual(readdirSync(dir), [".negplan.md"]);
+});
+
+test("CLI gate: a successful write leaves no temp files in the ledger directory", () => {
+  const dir = mkdtempSync(join(tmpdir(), "negplan-gate-"));
+  const ledgerPath = join(dir, ".negplan.md");
+  writeFileSync(ledgerPath, exampleText, "utf8");
+  const r = runCli(["gate", ledgerPath], "+++ b/src/x.ts\n@@ -1,1 +1,2 @@ satisfies w1\n+x");
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  assert.deepEqual(readdirSync(dir), [".negplan.md"]);
+  assert.equal(parseLedger(readFileSync(ledgerPath, "utf8")).gates.length, 1);
 });

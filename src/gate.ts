@@ -24,6 +24,18 @@ export interface DiffHunk {
   section: string;
 }
 
+/**
+ * Non-empty stdin that is not a unified diff the gate can read: a git error
+ * message, `--stat` output, a combined `@@@` merge diff or a binary-only diff.
+ * The gate must fail closed rather than report "nothing to gate" (exit 0).
+ */
+export class DiffParseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DiffParseError";
+  }
+}
+
 const DIFF_GIT_PREFIX = "diff --git ";
 const PLUS_PREFIX = "+++ ";
 const HUNK_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(.*)$/;
@@ -102,7 +114,12 @@ function plusPath(line: string): string | null {
   return bSidePath(tab >= 0 ? rest.slice(0, tab) : rest);
 }
 
-/** Split a unified diff into per-hunk (file, header, section) triples. */
+/**
+ * Split a unified diff into per-hunk (file, header, section) triples.
+ * Genuinely empty input yields no hunks; non-empty input that contains no
+ * recognizable `@@` hunk header throws DiffParseError, so an upstream git
+ * failure or an unsupported diff form can never pass as a clean gate.
+ */
 export function parseDiff(diff: string): DiffHunk[] {
   const hunks: DiffHunk[] = [];
   let file = "";
@@ -121,6 +138,12 @@ export function parseDiff(diff: string): DiffHunk[] {
     if (hunk) {
       hunks.push({ file: file || "(unknown)", hunk: line, section: hunk[1] });
     }
+  }
+  if (hunks.length === 0 && diff.trim() !== "") {
+    throw new DiffParseError(
+      "stdin is not a unified diff: non-empty input contained no @@ hunk headers " +
+        "(pipe the output of `git diff`, not an error message, --stat summary, combined diff or binary-only diff)",
+    );
   }
   return hunks;
 }
