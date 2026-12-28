@@ -11,6 +11,11 @@
 
 **把明确不做的工作写下来。**
 
+[![ci](https://img.shields.io/github/actions/workflow/status/SuperMarioYL/negplan/ci.yml?branch=main&label=ci&logo=github)](https://github.com/SuperMarioYL/negplan/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/SuperMarioYL/negplan?logo=github)](https://github.com/SuperMarioYL/negplan/releases)
+[![node](https://img.shields.io/badge/node-22%2B-3C873A?logo=node.js&logoColor=white)](https://nodejs.org)
+[![license](https://img.shields.io/github/license/SuperMarioYL/negplan)](./LICENSE)
+
 negplan 为编码任务提供可携带的 Markdown 台账，记录计划实施、明确排除的工作及原因。CLI 可以创建并校验这份文档，对提议的 diff 按允许范围进行门禁，并输出带人工覆盖回写的否决/允许摘要。
 
 ## 为什么需要它
@@ -167,7 +172,7 @@ node dist/src/cli.js override g2 .negplan.md
 - 表格解析器只支持特定格式，不是完整 Markdown 实现；条目应沿用提供的表格格式。
 - 每次门禁都是一条独立审计记录：`negplan override` 之后再次门禁同一 diff 会新增一行 `creep` 并再次返回 1。放行新的那一行，或把该工作加入 `will_implement` 后重新门禁。
 
-v0.2.0 完成了原始路线图：台账契约（m1）、diff 到台账的约束（m2）、带覆盖回写的否决/允许摘要（m3）均可在本地对可携带 Markdown 台账使用。v0.3.0 修复了 init frontmatter 的引号处理与覆盖后摘要过期的问题，并新增 `negplan override`，被扣留的 creep hunk 可由人放行，无需手改台账。v0.4.0 加固了门禁与台账文件本身：只在引用位置读取条目 id（git 的函数上下文不再能放行未引用的 hunk）、正确记录含空格或非 ASCII 字符的真实 `git diff` 路径、回写判定时保留你为台账补充的说明文字、台账无法写入时返回 2 而非 creep 的退出码，并让 init 对任务中的换行做转义，保证写出的文件总能被解析。
+v0.2.0 完成了原始路线图：台账契约（m1）、diff 到台账的约束（m2）、带覆盖回写的否决/允许摘要（m3）均可在本地对可携带 Markdown 台账使用。v0.3.0 修复了 init frontmatter 的引号处理与覆盖后摘要过期的问题，并新增 `negplan override`，被扣留的 creep hunk 可由人放行，无需手改台账。v0.4.0 加固了门禁与台账文件本身：只在引用位置读取条目 id（git 的函数上下文不再能放行未引用的 hunk）、正确记录含空格或非 ASCII 字符的真实 `git diff` 路径、回写判定时保留你为台账补充的说明文字、台账无法写入时返回 2 而非 creep 的退出码，并让 init 对任务中的换行做转义，保证写出的文件总能被解析。v0.5.0 加固了手工编辑台账与 CLI 的边缘行为：台账可以省略可选的 `agent` 与 `created_at` frontmatter 字段，接受带 UTF-8 BOM 的文件，标题中仅含 "will implement" 的说明文字仍按普通文本处理，重复的受管表格不会丢失已记录的行，回写改为原子写入，写入中断时上一份有效台账保持不变，含换行的 git 引号路径可在 gates 表中完整往返，`gate` 将无法读取的台账或 stdin 读取失败报告为退出码 2，非空但格式错误或不受支持的 diff 以退出码 2 拒绝而非当作干净的通过，`init` 会把含 `$&`、`$$`、`$'` 或模板占位符的任务原样写入。
 
 ## 许可与贡献
 

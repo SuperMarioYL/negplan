@@ -11,6 +11,11 @@
 
 **Write down the work you are deliberately leaving out.**
 
+[![ci](https://img.shields.io/github/actions/workflow/status/SuperMarioYL/negplan/ci.yml?branch=main&label=ci&logo=github)](https://github.com/SuperMarioYL/negplan/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/SuperMarioYL/negplan?logo=github)](https://github.com/SuperMarioYL/negplan/releases)
+[![node](https://img.shields.io/badge/node-22%2B-3C873A?logo=node.js&logoColor=white)](https://nodejs.org)
+[![license](https://img.shields.io/github/license/SuperMarioYL/negplan)](./LICENSE)
+
 negplan gives a coding task a portable Markdown ledger with allowed work, excluded work and the reasons for both. The CLI creates and validates that document, gates proposed diffs against the allowed work, and prints a veto/allow summary with human overrides written back.
 
 ## Why use it
@@ -167,7 +172,7 @@ Choose the input and output route that matches your workflow. The local example 
 - The table parser is a focused format parser, not a complete Markdown implementation. Keep entries in the supplied table format.
 - Every gate run is its own audit event: re-gating the same diff after `negplan override` appends a fresh `creep` row and exits 1 again. Override the new row, or add the entry to `will_implement` and re-gate.
 
-v0.2.0 completes the original roadmap: the ledger contract (m1), diff-to-ledger enforcement (m2) and the veto/allow summary with override write-back (m3) all work locally against the portable Markdown ledger. v0.3.0 fixes the init frontmatter quoting and the stale post-override summary, and adds `negplan override` so a held creep hunk can be forced through by the human instead of hand-editing the ledger. v0.4.0 hardens the gate and the ledger file itself: citations are read only in a citation position (git's function context can no longer approve an uncited hunk), real `git diff` paths with spaces or non-ASCII characters are recorded correctly, verdict write-back keeps the prose you added to the ledger, an unwritable ledger exits 2 instead of the creep code, and `init` escapes line breaks in the task so the file it writes always parses.
+v0.2.0 completes the original roadmap: the ledger contract (m1), diff-to-ledger enforcement (m2) and the veto/allow summary with override write-back (m3) all work locally against the portable Markdown ledger. v0.3.0 fixes the init frontmatter quoting and the stale post-override summary, and adds `negplan override` so a held creep hunk can be forced through by the human instead of hand-editing the ledger. v0.4.0 hardens the gate and the ledger file itself: citations are read only in a citation position (git's function context can no longer approve an uncited hunk), real `git diff` paths with spaces or non-ASCII characters are recorded correctly, verdict write-back keeps the prose you added to the ledger, an unwritable ledger exits 2 instead of the creep code, and `init` escapes line breaks in the task so the file it writes always parses. v0.5.0 hardens the hand-edited ledger and the CLI edges: ledgers may omit the optional `agent` and `created_at` frontmatter fields, a leading UTF-8 BOM is accepted, prose headings that merely contain "will implement" stay prose, duplicate managed tables keep every recorded row, write-back is atomic so an interrupted write leaves the previous ledger intact, a quoted path containing a newline round-trips as one gates row, `gate` reports an unreadable ledger or failed stdin read as exit 2, a non-empty malformed or unsupported diff fails closed with exit 2 instead of a clean gate, and `init` writes tasks containing `$&`, `$$`, `$'` or template placeholders verbatim.
 
 ## License and contributions
 

@@ -255,6 +255,34 @@ test("CLI init: a task containing a newline round-trips", () => {
   assert.ok(valid, errors.join("; "));
 });
 
+test("CLI init: tasks with replacement patterns or template placeholders round-trip verbatim", () => {
+  // regression: sequential replaceAll calls interpreted `$&`, `$$`, `$'` and
+  // backtick-`$`, and later placeholder passes rescanned the inserted task text,
+  // silently altering the task or writing frontmatter that fails validation
+  const tasks = [
+    "Fix $& in sed replacement",
+    "Fix $$ in sed replacement",
+    "costs $' before the quote",
+    "price is `$` in a task",
+    "Use {{AGENT}} literally",
+    "Use {{CREATED_AT}} and {{TASK}} literally",
+    "Plain task",
+    "port $5",
+  ];
+  for (const task of tasks) {
+    const dir = mkdtempSync(join(tmpdir(), "negplan-init-"));
+    const out = join(dir, ".negplan.md");
+    const r = spawnSync(process.execPath, [CLI, "init", "--task", task, "--output", out], {
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `task ${JSON.stringify(task)}: ${r.stderr}`);
+    const ledger = parseLedger(readFileSync(out, "utf8"));
+    assert.equal(ledger.task, task);
+    const { valid, errors } = validateLedger(ledger);
+    assert.ok(valid, `${JSON.stringify(task)}: ${errors.join("; ")}`);
+  }
+});
+
 test("mergeLedgerDocument keeps prose and replaces only the managed tables", () => {
   const original = [
     "---",

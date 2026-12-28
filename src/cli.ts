@@ -84,11 +84,16 @@ async function runInit(opts: InitOptions): Promise<void> {
 
   const template = readFileSync(templatePath(), "utf8");
   // the template's placeholders are bare YAML scalars; quoting is owned by
-  // yamlQuote so task/agent text containing quotes or backslashes stays valid
-  const content = template
-    .replaceAll("{{TASK}}", yamlQuote(task))
-    .replaceAll("{{AGENT}}", yamlQuote(agent))
-    .replaceAll("{{CREATED_AT}}", yamlQuote(createdAt));
+  // yamlQuote so task/agent text containing quotes or backslashes stays valid.
+  // One single pass with a function replacer: a function's return value is
+  // inserted literally (never read as `$&`/`$$` replacement patterns) and
+  // inserted task text is never rescanned for the other placeholders.
+  const placeholders: Record<string, string> = {
+    "{{TASK}}": yamlQuote(task),
+    "{{AGENT}}": yamlQuote(agent),
+    "{{CREATED_AT}}": yamlQuote(createdAt),
+  };
+  const content = template.replace(/\{\{(?:TASK|AGENT|CREATED_AT)\}\}/g, (m) => placeholders[m] ?? m);
 
   writeFileSync(outPath, content, "utf8");
   process.stdout.write(`negplan: wrote ${outPath} (task: "${task}")\n`);

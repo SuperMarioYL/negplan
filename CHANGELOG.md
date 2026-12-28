@@ -8,10 +8,45 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.5.0] - 2026-12-29
 
+### Fixed
+
+- Ledgers that omit the optional `agent` / `created_at` frontmatter fields now
+  parse and validate instead of being rejected by every command.
+- A prose heading that merely contains "will implement" (for example
+  `## What we will implement`) stays prose: the parser and the merge writer
+  recognize only the exact managed headings, so `render --override` keeps the
+  moved `will_implement` entry and leaves the heading as written.
+- Ledger write-back is atomic: the merged document is written to a sibling
+  temporary file and renamed over the ledger, so a failed or interrupted write
+  leaves the previous valid ledger intact (still exit 2 on an unwritable
+  ledger, with no temporary files left behind).
+- Parser and merge writer select the same authoritative table, and every table
+  block inside a managed section is replaced, so duplicate managed headings or
+  table blocks no longer drop or duplicate recorded rows.
+- A ledger saved as UTF-8 with a leading BOM parses, validates, gates and
+  overrides like the same ledger without a BOM.
+- A git-quoted path containing a newline round-trips through the gates table as
+  one row instead of splitting the row and invalidating the ledger; table cell
+  escaping for backslash, pipe, CR and LF is reversible and legacy `\|` cells
+  still parse.
+- `negplan gate` reports an unreadable ledger or a failed stdin read as exit 2
+  (usage/ledger error), never exit 1 — the code that means "hunks held as
+  creep" while no verdict was recorded.
+- `negplan gate` fails closed on non-empty input that is not a unified diff
+  (`fatal: bad revision`, `git diff --stat`, binary-only or combined `@@@`
+  diffs): exit 2 with a parse/usage error instead of a clean exit 0. Empty
+  stdin remains the only "nothing to gate" case.
+- `negplan init` writes tasks containing dollar replacement patterns (`$&`,
+  `$$`, `$'`, backtick-`$`) or template placeholders such as `{{AGENT}}`
+  verbatim, via a single-pass placeholder replacement.
+
 ### Changed
 
 - Version surfaces (`package.json`, `package-lock.json`, `VERSION` and the
   CLI's `--version` output) move to 0.5.0 in lockstep.
+- The release workflow builds the npm tarball and `dist/checksums.txt` on
+  `v*.*.*` tags, with an opt-in npm publish job behind the `NPM_PUBLISH`
+  repository variable and the `NPM_TOKEN` secret.
 
 ## [0.4.0] - 2026-11-24
 
