@@ -63,6 +63,16 @@
         "en": "Diff hunks that cite no allowed entry are held as creep until a human overrides.",
         "zh": "未引用允许条目的 diff hunk 会被判为 creep 拦下，直到人工覆盖。"
       }
+    },
+    {
+      "title": {
+        "en": "Fail closed on bad input",
+        "zh": "对异常输入严格拒绝"
+      },
+      "body": {
+        "en": "Unreadable ledgers, failed stdin reads and malformed non-empty diffs exit 2 instead of passing as a clean gate.",
+        "zh": "无法读取的台账、stdin 读取失败以及非空但格式错误的 diff 都会以退出码 2 拒绝，而不会当作干净的通过。"
+      }
     }
   ],
   "demo": {
@@ -124,6 +134,10 @@
     {
       "en": "The table parser is a focused format parser, not a complete Markdown implementation. Keep entries in the supplied table format.",
       "zh": "表格解析器只支持特定格式，不是完整 Markdown 实现；条目应沿用提供的表格格式。"
+    },
+    {
+      "en": "Every gate run is its own audit event: re-gating the same diff after `negplan override` appends a fresh `creep` row and exits 1 again. Override the new row, or add the entry to `will_implement` and re-gate.",
+      "zh": "每次门禁都是一条独立审计记录：`negplan override` 之后再次门禁同一 diff 会新增一行 `creep` 并再次返回 1。放行新的那一行，或把该工作加入 `will_implement` 后重新门禁。"
     }
   ],
   "scene": {
@@ -171,8 +185,8 @@
           "zh": "negplan 的内部流程"
         },
         "body": {
-          "en": "init expands a Markdown template. The parser reads YAML frontmatter and three table sections into a typed ledger; a focused validator checks the shipped schema, and serializeLedger writes the canonical form. gate maps each hunk to the will_implement entry its header cites; applyOverrides moves overridden vetoes into will_implement; overrideGateVerdict marks a held hunk overridden with human_override: true.",
-          "zh": "init 展开 Markdown 模板；解析器将 YAML frontmatter 与三个表格章节读成类型化台账，专用校验器检查随仓 schema，serializeLedger 写出规范格式。gate 将每个 hunk 映射到其头部引用的 will_implement 条目；applyOverrides 把被覆盖的否决项移入 will_implement；overrideGateVerdict 将被扣留的 hunk 标记为 overridden 并写入 human_override: true。"
+          "en": "init expands a Markdown template. The parser reads YAML frontmatter and three table sections into a typed ledger; a focused validator checks the shipped schema, and serializeLedger writes the canonical form. gate maps each hunk to the will_implement entry its header cites; applyOverrides moves overridden vetoes into will_implement; overrideGateVerdict marks a held hunk overridden with human_override: true. Write-back is atomic, so an interrupted write leaves the previous valid ledger intact.",
+          "zh": "init 展开 Markdown 模板；解析器将 YAML frontmatter 与三个表格章节读成类型化台账，专用校验器检查随仓 schema，serializeLedger 写出规范格式。gate 将每个 hunk 映射到其头部引用的 will_implement 条目；applyOverrides 把被覆盖的否决项移入 will_implement；overrideGateVerdict 将被扣留的 hunk 标记为 overridden 并写入 human_override: true。回写采用原子写入，写入中断时上一份有效台账保持不变。"
         },
         "image": {
           "light": "/assets/presentation/architecture-light.svg",
@@ -217,8 +231,18 @@
           "zh": "配置"
         },
         "body": {
-          "en": "A ledger starts with task, optional agent/created_at and status (drafting, negotiating, gating or done). will_implement rows contain id, summary and rationale; will_not_implement adds overridden. gates records change_id, file, hunk, entry_id, verdict and human_override for every hunk the gate checks. init --force overwrites an existing file; omit it to preserve an existing agreement.",
-          "zh": "台账开头包含 task、可选 agent/created_at 与 status（drafting、negotiating、gating 或 done）。will_implement 行含 id、summary、rationale；will_not_implement 还包含 overridden。gates 记录 change_id、file、hunk、entry_id、verdict、human_override，门禁检查的每个 hunk 都会追加一行。init --force 会覆盖已有文件；不加时保留现有约定。"
+          "en": "A ledger starts with task, optional agent/created_at and status (drafting, negotiating, gating or done). will_implement rows contain id, summary and rationale; will_not_implement adds overridden. gates defines change_id, file, hunk, entry_id, verdict and human_override — the audit trail the gate appends to and override updates. init --force overwrites an existing file; omit it to preserve an existing agreement.",
+          "zh": "台账开头包含 task、可选 agent/created_at 与 status（drafting、negotiating、gating 或 done）。will_implement 行含 id、summary、rationale；will_not_implement 还包含 overridden。gates 定义 change_id、file、hunk、entry_id、verdict、human_override——这是门禁追加、`override` 更新的审计轨迹。init --force 会覆盖已有文件；不加时保留现有约定。"
+        }
+      },
+      {
+        "title": {
+          "en": "Hardened ledger edges",
+          "zh": "加固的台账边界"
+        },
+        "body": {
+          "en": "v0.5.0 accepts ledgers that omit the optional agent or created_at fields and ledgers saved with a UTF-8 BOM. Prose headings that merely contain \"will implement\" stay prose, duplicate managed tables keep every recorded row, and a quoted path containing a newline round-trips as one gates row. A non-empty malformed or unsupported diff fails closed with exit 2, and init writes tasks containing dollar replacement patterns or template placeholders verbatim.",
+          "zh": "v0.5.0 允许台账省略可选的 agent 或 created_at 字段，并接受带 UTF-8 BOM 的文件。标题中仅含 \"will implement\" 的说明文字仍按普通文本处理，重复的受管表格不会丢失已记录的行，含换行的 git 引号路径可在 gates 表中完整往返。非空但格式错误或不受支持的 diff 以退出码 2 拒绝，`init` 会把含美元替换模式或模板占位符的任务原样写入。"
         }
       },
       {
@@ -230,7 +254,7 @@
           "en": "Run these commands from the repository root after installation. Replace paths for your own data.",
           "zh": "安装后在仓库根目录运行以下命令；处理自己的数据时替换相应路径。"
         },
-        "code": "node dist/src/cli.js init --task \"Add CSV export\" --output .negplan.md\n# Fill the allowed/excluded entries in .negplan.md, then:\nnode dist/src/cli.js validate --file .negplan.md\n# Gate a diff: cite the will_implement entry after the @@ header\nprintf '+++ b/src/export.ts\\n@@ -1,1 +1,2 @@ satisfies w1\\n+exportCsv()' | node dist/src/cli.js gate .negplan.md\n# Veto/allow summary; override vetoes and write them back\nnode dist/src/cli.js render .negplan.md\nnode dist/src/cli.js render .negplan.md --override n2"
+        "code": "node dist/src/cli.js init --task \"Add CSV export\" --output .negplan.md\n# Fill the allowed/excluded entries in .negplan.md, then:\nnode dist/src/cli.js validate --file .negplan.md\nnode dist/src/cli.js validate --file examples/example-ledger.md\n# Gate a diff: cite the will_implement entry after the @@ header\nprintf '+++ b/src/export.ts\\n@@ -1,1 +1,2 @@ satisfies w1\\n+exportCsv()' | node dist/src/cli.js gate .negplan.md\n# Veto/allow summary; override vetoes or force a held creep hunk through\nnode dist/src/cli.js render .negplan.md\nnode dist/src/cli.js render .negplan.md --override n2\nnode dist/src/cli.js override g2 .negplan.md"
       }
     ]
   }
