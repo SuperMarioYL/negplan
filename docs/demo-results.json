@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_revision": "2acbaba445e4268c61ec5d2a13018e7ac04a767a",
+  "source_revision": "95c1b71e6c24f276590472de313fd95ec560cfa9",
   "scope": "Offline parsing, schema validation and serialization of a complete scope ledger; diff-hunk gating with one cited and one uncited hunk; one human veto override; and the veto/allow summary — the full m1+m2+m3 flow, no network or agent required.",
   "steps": [
     {
